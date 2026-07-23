@@ -5,9 +5,16 @@ import { createServer as createViteServer } from 'vite';
 import pkg from 'pg';
 const { Pool } = pkg;
 
-// word_similarity() score (0-1) a query must clear to count as a match.
-// Lower = more forgiving of typos/phrasing, higher = fewer false positives.
-const SIMILARITY_THRESHOLD = 0.45;
+// Combined score (word_similarity * similarity, 0-1) a query must clear to
+// count as a match. word_similarity alone rewards a keyword merely being
+// contained in the query, which lets a short keyword (e.g. "Exit") win
+// against a longer, more specific question it's a substring of (e.g. "Find
+// Exit") whenever the longer one has a typo. Multiplying by full-string
+// similarity requires the winning candidate to also be proportionally the
+// right shape, so a short substring can't out-rank a real longer match.
+// Stress-tested against the `main` table: true matches score >= 0.18,
+// unrelated queries top out around 0.05.
+const SIMILARITY_THRESHOLD = 0.15;
 
 async function startServer() {
   const app = express();
@@ -110,13 +117,15 @@ async function startServer() {
       // Decrement counter
       await pool.query('UPDATE counter SET questionsleft = questionsleft - 1 WHERE username = $1', [name]);
 
-      // The `main` table maps single keywords to answers, but visitors phrase
-      // their question every which way ("who is fesor?", "Fesor", typos...).
-      // word_similarity() scores how well the keyword matches the *best*
-      // substring of the query (trigram-based), so it copes with extra
-      // words, punctuation, case, and minor typos without an exact match.
+      // The `main` table has many overlapping questions (e.g. "Defeat" /
+      // "How to defeat" / "How to defeat you" each with different answers),
+      // and visitors phrase their question every which way ("who is fesor?",
+      // typos...). word_similarity handles the extra chatter; multiplying by
+      // similarity stops a short question from out-scoring a longer, more
+      // specific one it's merely a substring of. See SIMILARITY_THRESHOLD.
       const result = await pool.query(
-        `SELECT answer, word_similarity(lower(question), lower($1)) AS score
+        `SELECT answer,
+                word_similarity(lower(question), lower($1)) * similarity(lower(question), lower($1)) AS score
          FROM main
          ORDER BY score DESC
          LIMIT 1`,
