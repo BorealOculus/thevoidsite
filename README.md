@@ -1,1 +1,1 @@
-under development for an arg project
+Themed website with a PostgreSQL for database. Designed for an ARG project.
